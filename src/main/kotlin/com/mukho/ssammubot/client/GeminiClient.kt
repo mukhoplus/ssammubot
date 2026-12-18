@@ -146,9 +146,44 @@ class GeminiClientImpl(
         check(geminiApiKey.isNotBlank()) { "Gemini API Key is not configured." }
 
         val base64Image = Base64.getEncoder().encodeToString(imageBytes)
-        val candidateModels = getSortedFlashModels().take(MAX_CANDIDATE_MODELS)
-        sundayLogger.info("[GeminiAPI] Selected candidate models: {}", candidateModels)
+        val allCandidateModels = getSortedFlashModels()
+        val primaryModels = allCandidateModels.take(MAX_CANDIDATE_MODELS)
+        val fallbackModels = allCandidateModels.drop(MAX_CANDIDATE_MODELS)
+        sundayLogger.info(
+            "[GeminiAPI] Selected primary models: {}, fallback models: {}",
+            primaryModels,
+            fallbackModels
+        )
 
+        var lastException: Exception?
+
+        try {
+            return executeConcurrentModels(primaryModels, base64Image, mimeType)
+        } catch (e: Exception) {
+            lastException = e
+            if (fallbackModels.isEmpty()) {
+                throw e
+            }
+            logger.warn("Primary Gemini models failed ({}), falling back sequentially to {}.", e.message, fallbackModels)
+            sundayLogger.warn("[GeminiAPI] Primary models failed, starting sequential fallback: {}", fallbackModels)
+        }
+
+        for (modelName in fallbackModels) {
+            try {
+                return requestSingleModel(modelName, base64Image, mimeType)
+            } catch (e: Exception) {
+                lastException = e
+            }
+        }
+
+        throw IllegalStateException("All Gemini candidate models failed.", lastException)
+    }
+
+    private fun executeConcurrentModels(
+        candidateModels: List<String>,
+        base64Image: String,
+        mimeType: String
+    ): SundayMapleGeminiResult {
         val completionService: CompletionService<SundayMapleGeminiResult> =
             ExecutorCompletionService(geminiExecutor)
         val futures = mutableListOf<Future<SundayMapleGeminiResult>>()
@@ -294,9 +329,10 @@ class GeminiClientImpl(
             }.sortedByDescending { getModelSortScore(it) }
 
             if (flashModels.isNotEmpty()) {
-                cachedFlashModels = flashModels
+                val resolvedModels = (flashModels + DEFAULT_FALLBACK_MODELS).distinct()
+                cachedFlashModels = resolvedModels
                 modelsCacheExpiresAtMs = nowMs + MODEL_CACHE_TTL_MS
-                flashModels
+                resolvedModels
             } else {
                 DEFAULT_FALLBACK_MODELS
             }
