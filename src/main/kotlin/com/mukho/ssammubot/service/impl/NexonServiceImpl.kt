@@ -77,6 +77,8 @@ class NexonServiceImpl(
     private val backgroundFetchRunning = AtomicBoolean(false)
     @Volatile
     private var lastSundayFailure: SundayFailureState? = null
+    @Volatile
+    private var preloadRetryAfter: LocalDateTime? = null
 
     private data class SundayFailureState(
         val message: String,
@@ -370,6 +372,10 @@ class NexonServiceImpl(
             return false
         }
 
+        if (isSchedulerWindow(now) && preloadRetryAfter?.let { now.isBefore(it) } == true) {
+            return false
+        }
+
         if (!sundayLock.tryLock()) {
             return false
         }
@@ -388,8 +394,12 @@ class NexonServiceImpl(
 
             if (succeeded) {
                 lastSundayFailure = null
+                preloadRetryAfter = null
             } else {
                 val finishedNow = LocalDateTime.now(clock)
+                if (message != NexonMessage.SUNDAY_PREPARING && message != NexonMessage.SUNDAY_WAITING) {
+                    preloadRetryAfter = finishedNow.plusSeconds(FAILURE_CACHE_TTL_SECONDS)
+                }
                 if (!isWaitingTimeWindow(finishedNow) && !isSchedulerWindow(finishedNow)) {
                     lastSundayFailure = SundayFailureState(
                         message = message,

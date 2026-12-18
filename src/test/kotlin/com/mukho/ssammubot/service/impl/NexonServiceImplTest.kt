@@ -1051,4 +1051,119 @@ class NexonServiceImplTest {
         assertTrue(elapsedMs < 3_000, "preloadSundayMaple must finish within timeout, elapsed=${elapsedMs}ms")
         assertNull(redisService.getSundayMaple())
     }
+
+    @Test
+    fun `GeminiClientImpl falls back sequentially when all primary 3 models fail`() {
+        val calledModels = CopyOnWriteArrayList<String>()
+        val mapper = ObjectMapper()
+
+        val restClient = org.springframework.web.client.RestClient.builder()
+            .baseUrl("https://generativelanguage.googleapis.com")
+            .requestFactory { uri, httpMethod ->
+                object : org.springframework.http.client.AbstractClientHttpRequest() {
+                    override fun getMethod(): org.springframework.http.HttpMethod = httpMethod
+                    override fun getURI(): java.net.URI = uri
+                    override fun getBodyInternal(headers: HttpHeaders): java.io.OutputStream = java.io.ByteArrayOutputStream()
+                    override fun executeInternal(headers: HttpHeaders): org.springframework.http.client.ClientHttpResponse {
+                        val path = uri.path
+                        val bodyBytes = when {
+                            path.endsWith("/v1beta/models") -> {
+                                mapper.writeValueAsBytes(
+                                    mapOf(
+                                        "models" to listOf(
+                                            mapOf("name" to "models/gemini-4-hydrogen", "supportedGenerationMethods" to listOf("generateContent")),
+                                            mapOf("name" to "models/gemini-3.8-flash", "supportedGenerationMethods" to listOf("generateContent")),
+                                            mapOf("name" to "models/gemini-3.7-flash", "supportedGenerationMethods" to listOf("generateContent")),
+                                            mapOf("name" to "models/gemini-2.5-flash", "supportedGenerationMethods" to listOf("generateContent"))
+                                        )
+                                    )
+                                )
+                            }
+                            path.contains("gemini-2.5-flash:") -> {
+                                calledModels.add("gemini-2.5-flash")
+                                val parsedPayload = mapper.writeValueAsString(
+                                    SundayMapleGeminiResult(
+                                        eventDate = "2026년 12월 20일(일)",
+                                        isSpecial = true,
+                                        benefits = listOf("트레져 헌터 경험치 3배")
+                                    )
+                                )
+                                mapper.writeValueAsBytes(
+                                    mapOf(
+                                        "candidates" to listOf(
+                                            mapOf(
+                                                "content" to mapOf(
+                                                    "parts" to listOf(mapOf("text" to parsedPayload))
+                                                )
+                                            )
+                                        )
+                                    )
+                                )
+                            }
+                            else -> {
+                                val modelName = path.substringAfter("/models/").substringBefore(":")
+                                calledModels.add(modelName)
+                                throw java.io.IOException("503 Service Unavailable")
+                            }
+                        }
+                        return org.springframework.mock.http.client.MockClientHttpResponse(bodyBytes, HttpStatus.OK).apply {
+                            this.headers.contentType = MediaType(MediaType.APPLICATION_JSON, Charsets.UTF_8)
+                        }
+                    }
+                }
+            }
+            .build()
+
+        val client = GeminiClientImpl(
+            geminiRestClient = restClient,
+            objectMapper = mapper,
+            geminiApiKey = "test-key"
+        )
+
+        try {
+            val result = client.extractSundayMaple("img".toByteArray(), "image/png")
+
+            assertEquals("2026년 12월 20일(일)", result.eventDate)
+            assertTrue(result.isSpecial)
+            assertEquals(listOf("트레져 헌터 경험치 3배"), result.benefits)
+            assertTrue(calledModels.containsAll(listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-2.5-flash")))
+        } finally {
+            client.shutdownGeminiExecutor()
+        }
+    }
+
+    @Test
+    fun `preloadSundayMaple applies cooldown after Gemini error during scheduler window`() {
+        val geminiCallCount = AtomicInteger(0)
+        val failingGemini = GeminiClient { _, _ ->
+            geminiCallCount.incrementAndGet()
+            throw IllegalStateException("503 Service Unavailable")
+        }
+        val service = buildServiceWithClock("2026-10-30T10:00:30+09:00", failingGemini)
+        routes["/maplestory/v1/notice-event"] = {
+            jsonResponse(
+                200,
+                """{"event_notice":[{"title":"스페셜 썬데이 메이플","url":"https://maplestory.nexon.com/1450","notice_id":1450,"date":"2026-10-30T10:00+09:00","date_event_start":"2026-11-01T00:00+09:00","date_event_end":"2026-11-01T23:59+09:00"}]}"""
+            )
+        }
+        routes["/maplestory/v1/notice-event/detail"] = {
+            jsonResponse(
+                200,
+                """{"title":"스페셜 썬데이 메이플","url":"https://maplestory.nexon.com/1450","contents":"<img src='https://lwi.nexon.com/sunday1450.png'/>","date":"2026-10-30T10:00+09:00","date_event_start":"2026-11-01T00:00+09:00","date_event_end":"2026-11-01T23:59+09:00"}"""
+            )
+        }
+        routes["/sunday1450.png"] = {
+            ClientResponse.create(HttpStatus.OK)
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.IMAGE_PNG_VALUE)
+                .body("fake-image-bytes")
+                .build()
+        }
+
+        assertFalse(service.preloadSundayMaple())
+        assertEquals(1, geminiCallCount.get())
+
+        // Subsequent scheduler tick within 60s cooldown should skip without calling Gemini again
+        assertFalse(service.preloadSundayMaple())
+        assertEquals(1, geminiCallCount.get())
+    }
 }
