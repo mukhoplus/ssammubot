@@ -721,8 +721,8 @@ class NexonServiceImplTest {
 
     @Test
     fun `preloadSundayMaple falls back to maxNoticeId plus 1 when notice list has no active sunday maple notice`() {
-        // Friday 2026-10-30 09:56:00 KST (within 09:55~10:10 scheduler window)
-        val service = buildServiceWithClock("2026-10-30T09:56:00+09:00")
+        // Friday 2026-10-30 09:57:00 KST (within 09:57~10:10 scheduler window)
+        val service = buildServiceWithClock("2026-10-30T09:57:00+09:00")
         routes["/maplestory/v1/notice-event"] = {
             jsonResponse(
                 200,
@@ -969,10 +969,6 @@ class NexonServiceImplTest {
                             }
                             path.contains("gemini-3-flash-preview") -> {
                                 calledModels.add("gemini-3-flash-preview")
-                                throw java.io.IOException("503 Service Unavailable")
-                            }
-                            else -> {
-                                calledModels.add("gemini-2.5-flash")
                                 slowModelStarted.await(2, TimeUnit.SECONDS)
                                 val parsedPayload = mapper.writeValueAsString(
                                     SundayMapleGeminiResult(
@@ -992,6 +988,10 @@ class NexonServiceImplTest {
                                         )
                                     )
                                 )
+                            }
+                            else -> {
+                                calledModels.add("gemini-2.5-flash")
+                                throw java.io.IOException("Should not be called when primary 2 models succeed")
                             }
                         }
                         return org.springframework.mock.http.client.MockClientHttpResponse(bodyBytes, HttpStatus.OK).apply {
@@ -1017,7 +1017,8 @@ class NexonServiceImplTest {
             assertTrue(result.isSpecial)
             assertEquals(listOf("★샤이닝 스타포스 타임★", "스타포스 30% 할인"), result.benefits)
             assertTrue(elapsedMs < 3_000, "Concurrent execution should not wait for 5s slow model, elapsed=${elapsedMs}ms")
-            assertTrue(calledModels.contains("gemini-2.5-flash"))
+            assertTrue(calledModels.contains("gemini-3-flash-preview"))
+            assertFalse(calledModels.contains("gemini-2.5-flash"))
         } finally {
             slowModelRelease.countDown()
             client.shutdownGeminiExecutor()
@@ -1053,7 +1054,7 @@ class NexonServiceImplTest {
     }
 
     @Test
-    fun `GeminiClientImpl falls back sequentially when all primary 3 models fail`() {
+    fun `GeminiClientImpl falls back sequentially when all primary 2 models fail`() {
         val calledModels = CopyOnWriteArrayList<String>()
         val mapper = ObjectMapper()
 

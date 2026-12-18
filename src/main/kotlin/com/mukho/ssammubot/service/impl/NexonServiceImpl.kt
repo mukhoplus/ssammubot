@@ -994,7 +994,7 @@ class NexonServiceImpl(
             DayOfWeek.TUESDAY,
             DayOfWeek.WEDNESDAY,
             DayOfWeek.THURSDAY -> true
-            DayOfWeek.FRIDAY -> now.hour < 9 || (now.hour == 9 && now.minute < 55)
+            DayOfWeek.FRIDAY -> now.hour < 9 || (now.hour == 9 && now.minute < 57)
             DayOfWeek.SATURDAY,
             DayOfWeek.SUNDAY -> false
             else -> false
