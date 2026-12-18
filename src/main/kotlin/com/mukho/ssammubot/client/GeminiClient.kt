@@ -52,7 +52,7 @@ class GeminiClientImpl(
 
     companion object {
         private const val MODELS_ENDPOINT = "/v1beta/models"
-        private const val MAX_CANDIDATE_MODELS = 3
+        private const val MAX_CANDIDATE_MODELS = 2
         private const val CONCURRENT_TIMEOUT_SECONDS = 25L
         private const val MODEL_CACHE_TTL_MS = 6 * 60 * 60 * 1000L
         const val SHINING_STARFORCE_HEADER = "★샤이닝 스타포스 타임★"
