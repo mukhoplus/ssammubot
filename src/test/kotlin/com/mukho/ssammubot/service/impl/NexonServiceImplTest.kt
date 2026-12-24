@@ -407,17 +407,20 @@ class NexonServiceImplTest {
     }
 
     @Test
-    fun `levelUp validates max level 300`() {
+    fun `levelUp validates max level 350`() {
         stubOcid()
         routes["/maplestory/v1/character/basic"] = {
             jsonResponse(
                 200,
-                """{"character_name":"묵호","world_name":"스카니아","character_level":300,"character_exp":0,"character_exp_rate":"0.000"}"""
+                """{"character_name":"묵호","world_name":"스카니아","character_level":350,"character_exp":0,"character_exp_rate":"0.000"}"""
             )
         }
 
         val res = nexonService.levelUp("묵호", null)
-        assertEquals("묵호 - 스카니아\n이미 만렙(300)입니다.", res.message)
+        assertEquals("묵호 - 스카니아\n이미 만렙(350)입니다.", res.message)
+        assertEquals(1_592_946_532_867_833L, com.mukho.ssammubot.utils.ExperienceUtil.getExpToNextLevel(300, 0L))
+        assertEquals(41_929_353_792_547_312L, com.mukho.ssammubot.utils.ExperienceUtil.getExpToTargetLevel(349, 0L, 350))
+        assertEquals(0L, com.mukho.ssammubot.utils.ExperienceUtil.getExpToNextLevel(350, 0L))
     }
 
     // ==================== encryptKey, boss, quest ====================
@@ -1166,5 +1169,68 @@ class NexonServiceImplTest {
         // Subsequent scheduler tick within 60s cooldown should skip without calling Gemini again
         assertFalse(service.preloadSundayMaple())
         assertEquals(1, geminiCallCount.get())
+    }
+
+    @Test
+    fun `preloadSundayMaple caches early notice on Thursday 10-00 and skips subsequent API calls`() {
+        // Thursday 2026-10-29 10:00:00 KST
+        val thursdayAtTen = buildServiceWithClock("2026-10-29T10:00:00+09:00")
+        routes["/maplestory/v1/notice-event"] = {
+            jsonResponse(
+                200,
+                """{"event_notice":[{"title":"스페셜 썬데이 메이플","url":"https://maplestory.nexon.com/1453","notice_id":1453,"date":"2026-10-29T10:00+09:00","date_event_start":"2026-11-01T00:00+09:00","date_event_end":"2026-11-01T23:59+09:00"}]}"""
+            )
+        }
+        routes["/maplestory/v1/notice-event/detail"] = {
+            jsonResponse(
+                200,
+                """{"title":"스페셜 썬데이 메이플","url":"https://maplestory.nexon.com/1453","contents":"<img src='https://lwi.nexon.com/sunday1453.jpg'/>","date":"2026-10-29T10:00+09:00","date_event_start":"2026-11-01T00:00+09:00","date_event_end":"2026-11-01T23:59+09:00"}"""
+            )
+        }
+        routes["/sunday1453.jpg"] = {
+            ClientResponse.create(HttpStatus.OK)
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.IMAGE_JPEG_VALUE)
+                .body("fake-image-bytes")
+                .build()
+        }
+
+        assertTrue(thursdayAtTen.preloadSundayMaple())
+        assertEquals(1, callCounts["/maplestory/v1/notice-event"]?.get())
+        assertNotNull(redisService.getSundayMaple())
+
+        // Subsequent tick at Thursday 10:00:10 skips external API because cache is already valid
+        val thursdayAtTenTenSec = buildServiceWithClock("2026-10-29T10:00:10+09:00")
+        assertTrue(thursdayAtTenTenSec.preloadSundayMaple())
+        assertEquals(1, callCounts["/maplestory/v1/notice-event"]?.get())
+
+        // Friday 10:00:00 tick also skips external API
+        val fridayAtTen = buildServiceWithClock("2026-10-30T10:00:00+09:00")
+        assertTrue(fridayAtTen.preloadSundayMaple())
+        assertEquals(1, callCounts["/maplestory/v1/notice-event"]?.get())
+
+        // User query on Thursday immediately returns cached Sunday Maple info
+        val res = thursdayAtTenTenSec.sunday()
+        assertTrue(res.message.contains("2026년 11월 1일(일) 스페셜 썬데이 메이플"))
+    }
+
+    @Test
+    fun `preloadSundayMaple allows Wednesday 10-10 and skips outside 10-00 to 10-10 on Wednesday and Thursday`() {
+        // Wednesday 2026-10-28 09:59:59 KST -> waiting window
+        val wedBeforeTen = buildServiceWithClock("2026-10-28T09:59:59+09:00")
+        assertFalse(wedBeforeTen.preloadSundayMaple())
+        assertNull(callCounts["/maplestory/v1/notice-event"])
+
+        // Thursday 2026-10-29 10:11:00 KST -> waiting window
+        val thuAfterTenTen = buildServiceWithClock("2026-10-29T10:11:00+09:00")
+        assertFalse(thuAfterTenTen.preloadSundayMaple())
+        assertNull(callCounts["/maplestory/v1/notice-event"])
+
+        // Wednesday 2026-10-28 10:10:00 KST -> allowed
+        val wedAtTenTen = buildServiceWithClock("2026-10-28T10:10:00+09:00")
+        routes["/maplestory/v1/notice-event"] = {
+            jsonResponse(200, """{"event_notice":[]}""")
+        }
+        assertFalse(wedAtTenTen.preloadSundayMaple())
+        assertEquals(1, callCounts["/maplestory/v1/notice-event"]?.get())
     }
 }
