@@ -5,7 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.core.io.ClassPathResource
 
 object ExperienceUtil {
-    // 레벨별 필요 경험치 (0-300, 인덱스 0은 사용하지 않음)
+    const val MAX_LEVEL = 350
+
+    // 레벨별 필요 경험치 (0-350, 인덱스 0은 사용하지 않음)
     private val LEVEL_EXP_TABLE: LongArray = run {
         try {
             val mapper = ObjectMapper()
@@ -13,12 +15,12 @@ object ExperienceUtil {
             val jsonNode: JsonNode = mapper.readTree(resource.inputStream)
             val expArray = jsonNode.get("expTable")
             
-            LongArray(301) { index ->
+            LongArray(MAX_LEVEL + 1) { index ->
                 if (index == 0) 0L else expArray.get(index - 1).asLong()
             }
         } catch (e: Exception) {
             // 파일 로드 실패 시 기본값 (실제 운영에서는 로깅 필요)
-            LongArray(301) { 0L }
+            LongArray(MAX_LEVEL + 1) { 0L }
         }
     }
 
@@ -30,13 +32,13 @@ object ExperienceUtil {
             val jsonNode: JsonNode = mapper.readTree(resource.inputStream)
             val cumulativeArray = jsonNode.get("cumulativeExpTable")
             
-            LongArray(301) { index ->
+            LongArray(MAX_LEVEL + 1) { index ->
                 cumulativeArray.get(index).asLong()
             }
         } catch (e: Exception) {
             // 파일 로드 실패 시 실시간 계산
-            val cumulative = LongArray(301)
-            for (i in 1..300) {
+            val cumulative = LongArray(MAX_LEVEL + 1)
+            for (i in 1..MAX_LEVEL) {
                 cumulative[i] = cumulative[i - 1] + LEVEL_EXP_TABLE[i]
             }
             cumulative
@@ -47,7 +49,7 @@ object ExperienceUtil {
      * 현재 레벨/실제 경험치에서 다음 레벨까지 필요한 경험치 계산
      */
     fun getExpToNextLevel(currentLevel: Int, currentActualExp: Long): Long {
-        if (currentLevel >= 300) return 0L
+        if (currentLevel >= MAX_LEVEL) return 0L
         val currentTotalExp = CUMULATIVE_EXP_TABLE[currentLevel] + currentActualExp
         val nextLevelTotalExp = CUMULATIVE_EXP_TABLE[currentLevel + 1]
 
@@ -58,7 +60,7 @@ object ExperienceUtil {
      * 현재 레벨/실제 경험치에서 목표 레벨까지 필요한 총 경험치 계산
      */
     fun getExpToTargetLevel(currentLevel: Int, currentActualExp: Long, targetLevel: Int): Long {
-        if (currentLevel >= targetLevel || targetLevel > 300) return 0L
+        if (currentLevel >= targetLevel || targetLevel > MAX_LEVEL) return 0L
         
         val currentTotalExp = CUMULATIVE_EXP_TABLE[currentLevel] + currentActualExp
         val targetTotalExp = CUMULATIVE_EXP_TABLE[targetLevel]
@@ -100,13 +102,13 @@ object ExperienceUtil {
         targetLevel: Int,
         dailyExpGain: Long
     ): String {
-        // 300레벨 체크
-        if (currentLevel >= 300) {
+        // 350레벨 체크
+        if (currentLevel >= MAX_LEVEL) {
             return "만렙입니다."
         }
         
-        if (targetLevel > 300) {
-            return "목표 레벨이 300을 초과합니다."
+        if (targetLevel > MAX_LEVEL) {
+            return "목표 레벨이 ${MAX_LEVEL}을 초과합니다."
         }
         
         if (targetLevel <= currentLevel) {

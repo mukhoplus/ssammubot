@@ -270,14 +270,14 @@ class NexonServiceImpl(
         val lastDate = lastWeekDates.last()
         val charWorldInfo = getHistory(ocid, lastDate, characterName).block()?.getOrNull(0) ?: ""
 
-        if (curLevel >= 300) {
-            return@logged ResponseDto("$charWorldInfo\n이미 만렙(300)입니다.")
+        if (curLevel >= ExperienceUtil.MAX_LEVEL) {
+            return@logged ResponseDto("$charWorldInfo\n이미 만렙(${ExperienceUtil.MAX_LEVEL})입니다.")
         }
 
         val actualTargetLevel = targetLevel ?: (curLevel + 1)
 
-        if (actualTargetLevel > 300) {
-            return@logged ResponseDto("목표 레벨이 300을 초과합니다.")
+        if (actualTargetLevel > ExperienceUtil.MAX_LEVEL) {
+            return@logged ResponseDto("목표 레벨이 ${ExperienceUtil.MAX_LEVEL}을 초과합니다.")
         }
         if (actualTargetLevel <= curLevel) {
             return@logged ResponseDto("목표 레벨이 현재 레벨보다 낮거나 같습니다.")

@@ -407,17 +407,20 @@ class NexonServiceImplTest {
     }
 
     @Test
-    fun `levelUp validates max level 300`() {
+    fun `levelUp validates max level 350`() {
         stubOcid()
         routes["/maplestory/v1/character/basic"] = {
             jsonResponse(
                 200,
-                """{"character_name":"묵호","world_name":"스카니아","character_level":300,"character_exp":0,"character_exp_rate":"0.000"}"""
+                """{"character_name":"묵호","world_name":"스카니아","character_level":350,"character_exp":0,"character_exp_rate":"0.000"}"""
             )
         }
 
         val res = nexonService.levelUp("묵호", null)
-        assertEquals("묵호 - 스카니아\n이미 만렙(300)입니다.", res.message)
+        assertEquals("묵호 - 스카니아\n이미 만렙(350)입니다.", res.message)
+        assertEquals(1_592_946_532_867_833L, com.mukho.ssammubot.utils.ExperienceUtil.getExpToNextLevel(300, 0L))
+        assertEquals(41_929_353_792_547_312L, com.mukho.ssammubot.utils.ExperienceUtil.getExpToTargetLevel(349, 0L, 350))
+        assertEquals(0L, com.mukho.ssammubot.utils.ExperienceUtil.getExpToNextLevel(350, 0L))
     }
 
     // ==================== encryptKey, boss, quest ====================
