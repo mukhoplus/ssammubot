@@ -991,9 +991,9 @@ class NexonServiceImpl(
     private fun isPreloadWaitingTimeWindow(now: LocalDateTime): Boolean {
         return when (now.dayOfWeek) {
             DayOfWeek.MONDAY,
-            DayOfWeek.TUESDAY,
+            DayOfWeek.TUESDAY -> true
             DayOfWeek.WEDNESDAY,
-            DayOfWeek.THURSDAY -> true
+            DayOfWeek.THURSDAY -> now.hour != 10 || now.minute > 10
             DayOfWeek.FRIDAY -> now.hour < 9 || (now.hour == 9 && now.minute < 57)
             DayOfWeek.SATURDAY,
             DayOfWeek.SUNDAY -> false
