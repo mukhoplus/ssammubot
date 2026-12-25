@@ -33,6 +33,7 @@ class WebClientConfig(
     @Bean("imageWebClient")
     fun imageWebClient(): WebClient {
         val httpClient = HttpClient.create()
+            .followRedirect(false)
             .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 5_000)
             .responseTimeout(Duration.ofSeconds(15))
 
