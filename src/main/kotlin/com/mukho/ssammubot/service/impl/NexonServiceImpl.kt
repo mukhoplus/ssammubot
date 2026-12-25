@@ -96,6 +96,8 @@ class NexonServiceImpl(
         private const val FAILURE_CACHE_TTL_SECONDS = 60L
         private val SUNDAY_NEXON_TIMEOUT: Duration = Duration.ofSeconds(15)
         private val IMG_SRC_REGEX = Regex("""<img[^>]+src\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        private val CHARACTER_NAME_REGEX = Regex("^[가-힣a-zA-Z0-9]{1,12}$")
+        private val ALLOWED_IMAGE_HOST_SUFFIXES = setOf("nexon.com", "nexoncdn.co.kr", "nexon.co.kr")
         private val TARGET_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy년 MM월 dd일")
         private val HISTORY_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MM월 dd일")
 
@@ -480,7 +482,8 @@ class NexonServiceImpl(
     private fun Mono<String>.blockOrError(): String = block() ?: NexonMessage.API_ERROR
 
     private fun <T : Any, R : Any> nexonGet(
-        uri: String,
+        path: String,
+        queryParams: Map<String, String> = emptyMap(),
         bodyType: Class<T>,
         characterName: String?,
         apiKey: String? = null,
@@ -488,7 +491,20 @@ class NexonServiceImpl(
         wrapError: (String) -> R,
         onSuccess: (T) -> R,
     ): Mono<R> {
-        val requestSpec = webClient.get().uri(uri)
+        val requestSpec = webClient.get().uri { uriBuilder ->
+            uriBuilder.path(path)
+            if (queryParams.isEmpty()) {
+                uriBuilder.build()
+            } else {
+                val templateVars = LinkedHashMap<String, String>(queryParams.size)
+                queryParams.entries.forEachIndexed { index, (key, value) ->
+                    val placeholder = "p$index"
+                    uriBuilder.queryParam(key, "{$placeholder}")
+                    templateVars[placeholder] = value
+                }
+                uriBuilder.build(templateVars)
+            }
+        }
         if (!apiKey.isNullOrBlank()) {
             requestSpec.header("x-nxopen-api-key", apiKey)
         }
@@ -510,14 +526,16 @@ class NexonServiceImpl(
     }
 
     private fun <T : Any> nexonGet(
-        uri: String,
+        path: String,
+        queryParams: Map<String, String> = emptyMap(),
         bodyType: Class<T>,
         characterName: String?,
         apiKey: String? = null,
         policy: NexonErrorPolicy = NexonErrorPolicy.DEFAULT,
         onSuccess: (T) -> String,
     ): Mono<String> = nexonGet(
-        uri = uri,
+        path = path,
+        queryParams = queryParams,
         bodyType = bodyType,
         characterName = characterName,
         apiKey = apiKey,
@@ -557,11 +575,18 @@ class NexonServiceImpl(
         }
     }
 
+    private fun isValidCharacterName(characterName: String): Boolean =
+        CHARACTER_NAME_REGEX.matches(characterName)
+
     private fun fetchOcid(
         characterName: String,
         forceRefresh: Boolean = false,
         apiKey: String? = null,
     ): String {
+        if (!isValidCharacterName(characterName)) {
+            return NexonMessage.CHECK_NICKNAME
+        }
+
         if (!forceRefresh) {
             val cachedOcid = try {
                 redisService.getOcid(characterName)
@@ -578,7 +603,8 @@ class NexonServiceImpl(
 
         return try {
             nexonGet(
-                uri = "/id?character_name=$characterName",
+                path = "/id",
+                queryParams = mapOf("character_name" to characterName),
                 bodyType = CharacterDto::class.java,
                 characterName = null,
                 apiKey = apiKey,
@@ -594,7 +620,8 @@ class NexonServiceImpl(
 
     private fun getInfo(ocid: String, characterName: String? = null): Mono<String> {
         return nexonGet(
-            uri = "/character/basic?ocid=$ocid",
+            path = "/character/basic",
+            queryParams = mapOf("ocid" to ocid),
             bodyType = CharacterBasicDto::class.java,
             characterName = characterName,
         ) {
@@ -609,7 +636,8 @@ class NexonServiceImpl(
 
     private fun getStat(ocid: String, characterName: String? = null): Mono<String> {
         return nexonGet(
-            uri = "/character/stat?ocid=$ocid",
+            path = "/character/stat",
+            queryParams = mapOf("ocid" to ocid),
             bodyType = CharacterStatDto::class.java,
             characterName = characterName,
         ) { dto ->
@@ -659,13 +687,15 @@ class NexonServiceImpl(
     private fun getHistory(ocid: String, date: String, characterName: String? = null): Mono<List<String>> {
         val now = LocalDateTime.now()
         val cacheable = isCacheable(date, now)
-        val url = if (!cacheable)
-            "/character/basic?ocid=$ocid"
-        else
-            "/character/basic?ocid=$ocid&date=$date"
+        val queryParams = if (!cacheable) {
+            mapOf("ocid" to ocid)
+        } else {
+            mapOf("ocid" to ocid, "date" to date)
+        }
 
         return nexonGet(
-            uri = url,
+            path = "/character/basic",
+            queryParams = queryParams,
             bodyType = CharacterBasicDto::class.java,
             characterName = characterName,
             wrapError = { listOf(it) },
@@ -700,7 +730,8 @@ class NexonServiceImpl(
 
     private fun getSymbol(characterName: String, ocid: String): Mono<String> {
         return nexonGet(
-            uri = "/character/symbol-equipment?ocid=$ocid",
+            path = "/character/symbol-equipment",
+            queryParams = mapOf("ocid" to ocid),
             bodyType = CharacterSymbolEquipmentDto::class.java,
             characterName = characterName,
         ) { dto ->
@@ -746,7 +777,8 @@ class NexonServiceImpl(
 
     private fun getAbility(characterName: String, ocid: String): Mono<String> {
         return nexonGet(
-            uri = "/character/ability?ocid=$ocid",
+            path = "/character/ability",
+            queryParams = mapOf("ocid" to ocid),
             bodyType = CharacterAbilityDto::class.java,
             characterName = characterName,
         ) { dto ->
@@ -801,7 +833,8 @@ class NexonServiceImpl(
 
     private fun getUnion(ocid: String): Mono<String> {
         return nexonGet(
-            uri = "/user/union?ocid=$ocid",
+            path = "/user/union",
+            queryParams = mapOf("ocid" to ocid),
             bodyType = UserUnionDto::class.java,
             characterName = null,
             wrapError = { "" },
@@ -816,7 +849,8 @@ class NexonServiceImpl(
 
     private fun getRing(characterName: String, ocid: String): Mono<String> {
         return nexonGet(
-            uri = "/character/item-equipment?ocid=$ocid",
+            path = "/character/item-equipment",
+            queryParams = mapOf("ocid" to ocid),
             bodyType = CharacterItemEquipmentDto::class.java,
             characterName = characterName,
         ) { dto ->
@@ -859,7 +893,8 @@ class NexonServiceImpl(
         formatter: (String, CharacterSchedulerDto) -> String
     ): Mono<String> {
         return nexonGet(
-            uri = "/scheduler/character-state?ocid=$ocid",
+            path = "/scheduler/character-state",
+            queryParams = mapOf("ocid" to ocid),
             bodyType = CharacterSchedulerDto::class.java,
             characterName = characterName,
             apiKey = apiKey,
@@ -1039,7 +1074,7 @@ class NexonServiceImpl(
     private fun fetchAndCacheSundayMaple(): String {
         sundayLogger.info("[NexonAPI] Requesting event notice list: GET /notice-event")
         val noticeListResult = nexonGet(
-            uri = "/notice-event",
+            path = "/notice-event",
             bodyType = NoticeEventListDto::class.java,
             characterName = null,
             wrapError = { NexonCallResult.Error(it) },
@@ -1184,7 +1219,8 @@ class NexonServiceImpl(
     private fun fetchNoticeDetail(noticeId: Long): NexonCallResult<NoticeEventDetailDto> {
         sundayLogger.info("[NexonAPI] Requesting event notice detail: noticeId={}", noticeId)
         val result = nexonGet(
-            uri = "/notice-event/detail?notice_id=$noticeId",
+            path = "/notice-event/detail",
+            queryParams = mapOf("notice_id" to noticeId.toString()),
             bodyType = NoticeEventDetailDto::class.java,
             characterName = null,
             policy = NexonErrorPolicy.NOTICE_DETAIL,
@@ -1232,20 +1268,45 @@ class NexonServiceImpl(
         return rawUrl.replace("&amp;", "&").trim().takeIf { it.isNotEmpty() }
     }
 
+    internal fun parseAllowedImageUri(imageUrl: String): URI? {
+        val uri = try {
+            URI(imageUrl)
+        } catch (e: Exception) {
+            return null
+        }
+
+        if (!uri.scheme.equals("https", ignoreCase = true)) return null
+        if (uri.userInfo != null) return null
+        if (uri.port != -1 && uri.port != 443) return null
+
+        val host = uri.host?.lowercase()?.trimEnd('.')?.takeIf { it.isNotEmpty() } ?: return null
+        val isAllowedHost = ALLOWED_IMAGE_HOST_SUFFIXES.any { suffix ->
+            host == suffix || host.endsWith(".$suffix")
+        }
+        return if (isAllowedHost) uri else null
+    }
+
     private fun downloadImage(imageUrl: String): Pair<ByteArray, String>? {
+        val uri = parseAllowedImageUri(imageUrl) ?: run {
+            logger.warn("Blocked disallowed Sunday Maple image URL: {}", imageUrl)
+            return null
+        }
+
         return try {
             imageWebClient.get()
-                .uri(URI.create(imageUrl))
+                .uri(uri)
                 .exchangeToMono { response ->
-                    if (response.statusCode().is2xxSuccessful) {
-                        val contentType = response.headers().contentType()
-                            .map { "${it.type}/${it.subtype}" }
-                            .orElse("image/jpeg")
-                        response.bodyToMono(ByteArray::class.java)
-                            .map { bytes -> bytes to contentType }
-                    } else {
-                        response.releaseBody().then(Mono.empty())
+                    if (!response.statusCode().is2xxSuccessful) {
+                        return@exchangeToMono response.releaseBody().then(Mono.empty())
                     }
+                    val mediaType = response.headers().contentType().orElse(null)
+                    if (mediaType == null || !mediaType.type.equals("image", ignoreCase = true)) {
+                        logger.warn("Blocked non-image Content-Type ({}) for Sunday Maple image URL: {}", mediaType, imageUrl)
+                        return@exchangeToMono response.releaseBody().then(Mono.empty())
+                    }
+                    val contentType = "${mediaType.type}/${mediaType.subtype}"
+                    response.bodyToMono(ByteArray::class.java)
+                        .map { bytes -> bytes to contentType }
                 }
                 .block()
                 ?.takeIf { it.first.isNotEmpty() }
