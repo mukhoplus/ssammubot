@@ -1233,4 +1233,157 @@ class NexonServiceImplTest {
         assertFalse(wedAtTenTen.preloadSundayMaple())
         assertEquals(1, callCounts["/maplestory/v1/notice-event"]?.get())
     }
+
+    // ==================== security (S-2 & S-3) ====================
+
+    @Test
+    fun `invalid character names with injection payloads are rejected without external call or Redis pollution`() {
+        stubOcid()
+        val invalidNames = listOf(
+            "묵호&extra=1",
+            "묵호?a=1",
+            "묵호#frag",
+            "묵호{var}",
+            "../admin",
+            " 묵호 ",
+            "",
+            "a".repeat(13)
+        )
+
+        for (invalid in invalidNames) {
+            val scouterRes = nexonService.scouter(invalid)
+            assertEquals("닉네임을 다시 확인해주세요.", scouterRes.message)
+
+            val infoRes = nexonService.info(invalid)
+            assertEquals("닉네임을 다시 확인해주세요.", infoRes.message)
+        }
+
+        assertNull(callCounts["/maplestory/v1/id"])
+        assertTrue(redisService.ocidStore.isEmpty())
+    }
+
+    @Test
+    fun `nexonGet encodes query parameter values safely without parameter or template injection`() {
+        redisService.saveOcid("묵호", "abc&evil=1{var}")
+        var capturedRawQuery: String? = null
+        routes["/maplestory/v1/character/symbol-equipment"] = { req ->
+            capturedRawQuery = req.url().rawQuery
+            jsonResponse(200, """{"character_class":"비숍","symbol":[]}""")
+        }
+
+        val res = nexonService.symbol("묵호")
+        assertEquals("심볼 정보가 없습니다.", res.message)
+        assertEquals("ocid=abc%26evil%3D1%7Bvar%7D", capturedRawQuery)
+    }
+
+    @Test
+    fun `parseAllowedImageUri accepts only HTTPS Nexon official hosts without userInfo or non-default port`() {
+        assertNotNull(nexonService.parseAllowedImageUri("https://lwi.nexon.com/sunday.jpg"))
+        assertNotNull(nexonService.parseAllowedImageUri("https://file.nexon.com/event/img.png?v=1"))
+        assertNotNull(nexonService.parseAllowedImageUri("https://cdn.nexoncdn.co.kr/maple/sunday.webp"))
+        assertNotNull(nexonService.parseAllowedImageUri("https://img.nexon.co.kr:443/sunday.jpg"))
+
+        val disallowedUrls = listOf(
+            "http://lwi.nexon.com/sunday.jpg",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://127.0.0.1/sunday.jpg",
+            "https://evil-nexon.com/sunday.jpg",
+            "https://lwi.nexon.com.evil.com/sunday.jpg",
+            "https://lwi.nexon.com@evil.com/sunday.jpg",
+            "https://lwi.nexon.com:8080/sunday.jpg",
+            "/relative/sunday.jpg",
+            "file:///etc/passwd",
+            "https://lwi.nexon.com/invalid space.jpg"
+        )
+
+        for (url in disallowedUrls) {
+            assertNull(nexonService.parseAllowedImageUri(url), "Expected URL to be blocked: $url")
+        }
+    }
+
+    @Test
+    fun `preloadSundayMaple blocks disallowed image host without downloading or calling Gemini`() {
+        val geminiCallCount = AtomicInteger(0)
+        val service = buildServiceWithClock(
+            "2026-10-30T10:15:00+09:00",
+            geminiClient = GeminiClient { _, _ ->
+                geminiCallCount.incrementAndGet()
+                throw IllegalStateException("Gemini must not be called for blocked image URL")
+            }
+        )
+        routes["/maplestory/v1/notice-event"] = {
+            jsonResponse(
+                200,
+                """{"event_notice":[{"title":"썬데이 메이플","url":"https://maplestory.nexon.com/987","notice_id":987,"date":"2026-10-30T10:00+09:00","date_event_start":"2026-11-01T00:00+09:00","date_event_end":"2026-11-01T23:59+09:00"}]}"""
+            )
+        }
+        routes["/maplestory/v1/notice-event/detail"] = {
+            jsonResponse(
+                200,
+                """{"title":"썬데이 메이플","url":"https://maplestory.nexon.com/987","contents":"<img src='https://169.254.169.254/latest/meta-data/'/>","date":"2026-10-30T10:00+09:00","date_event_start":"2026-11-01T00:00+09:00","date_event_end":"2026-11-01T23:59+09:00"}"""
+            )
+        }
+        routes["/latest/meta-data/"] = {
+            ClientResponse.create(HttpStatus.OK)
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.IMAGE_JPEG_VALUE)
+                .body("should-never-be-fetched")
+                .build()
+        }
+
+        assertFalse(service.preloadSundayMaple())
+        assertNull(callCounts["/latest/meta-data/"])
+        assertEquals(0, geminiCallCount.get())
+        assertNull(redisService.getSundayMaple())
+    }
+
+    @Test
+    fun `preloadSundayMaple rejects non-image Content-Type and redirect responses`() {
+        val geminiCallCount = AtomicInteger(0)
+        val service = buildServiceWithClock(
+            "2026-10-30T10:15:00+09:00",
+            geminiClient = GeminiClient { _, _ ->
+                geminiCallCount.incrementAndGet()
+                throw IllegalStateException("Gemini must not be called for invalid image response")
+            }
+        )
+        routes["/maplestory/v1/notice-event"] = {
+            jsonResponse(
+                200,
+                """{"event_notice":[{"title":"썬데이 메이플","url":"https://maplestory.nexon.com/987","notice_id":987,"date":"2026-10-30T10:00+09:00","date_event_start":"2026-11-01T00:00+09:00","date_event_end":"2026-11-01T23:59+09:00"}]}"""
+            )
+        }
+        routes["/maplestory/v1/notice-event/detail"] = {
+            jsonResponse(
+                200,
+                """{"title":"썬데이 메이플","url":"https://maplestory.nexon.com/987","contents":"<img src='https://lwi.nexon.com/sunday987.jpg'/>","date":"2026-10-30T10:00+09:00","date_event_start":"2026-11-01T00:00+09:00","date_event_end":"2026-11-01T23:59+09:00"}"""
+            )
+        }
+        routes["/sunday987.jpg"] = {
+            ClientResponse.create(HttpStatus.OK)
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.TEXT_HTML_VALUE)
+                .body("<html>error</html>")
+                .build()
+        }
+
+        assertFalse(service.preloadSundayMaple())
+        assertEquals(0, geminiCallCount.get())
+        assertNull(redisService.getSundayMaple())
+
+        val redirectService = buildServiceWithClock(
+            "2026-10-30T10:15:00+09:00",
+            geminiClient = GeminiClient { _, _ ->
+                geminiCallCount.incrementAndGet()
+                throw IllegalStateException("Gemini must not be called for redirect response")
+            }
+        )
+        routes["/sunday987.jpg"] = {
+            ClientResponse.create(HttpStatus.FOUND)
+                .header(HttpHeaders.LOCATION, "http://169.254.169.254/latest/meta-data/")
+                .build()
+        }
+
+        assertFalse(redirectService.preloadSundayMaple())
+        assertEquals(0, geminiCallCount.get())
+        assertNull(redisService.getSundayMaple())
+    }
 }
